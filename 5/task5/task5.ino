@@ -3,7 +3,7 @@
 //
 // Управление:
 //   левый стик: вверх/вниз - вперёд/назад, вправо/влево - поворот (скорость пропорциональна отклонению)
-//   стрелка ВВЕРХ / ВНИЗ     -> подъёмник вверх / вниз
+//   правый стик вверх/вниз: подъёмник вверх/вниз (мощность пропорциональна отклонению)
 //
 // ВАЖНО: на джойстике должен гореть красный светодиод (аналоговый режим, кнопка ANALOG/MODE).
 //
@@ -79,10 +79,10 @@ int16_t withMin(int16_t v) {
   return v > 0 ? m : -m;
 }
 
-void lift(int dir) {                // +1 вверх, -1 вниз, 0 стоп
-  if (dir == 0) { analogWrite(LIFT_PWM, 0); return; }
-  digitalWrite(LIFT_DIR, dir > 0 ? LIFT_UP_LEVEL : !LIFT_UP_LEVEL);
-  analogWrite(LIFT_PWM, LIFT_POWER);
+void lift(int16_t n) {            // -255..255: знак = направление (+ вверх), модуль = мощность
+  if (n == 0) { analogWrite(LIFT_PWM, 0); return; }
+  digitalWrite(LIFT_DIR, n > 0 ? LIFT_UP_LEVEL : !LIFT_UP_LEVEL);
+  analogWrite(LIFT_PWM, (uint32_t)abs(n) * LIFT_POWER / 255);
 }
 
 void stopAll() { setSides(0, 0); lift(0); }
@@ -124,8 +124,8 @@ void loop() {
   int16_t r = constrain(fwd - turn, -255, 255);
   setSides(L_SIGN * withMin(l), R_SIGN * withMin(r));
 
-  bool up = ps2x.Button(PSB_PAD_UP), down = ps2x.Button(PSB_PAD_DOWN);
-  lift(up == down ? 0 : (up ? 1 : -1));
+  // Правый стик по вертикали: вверх - подъёмник вверх, вниз - вниз (мощность пропорциональна отклонению).
+  lift(axis(ps2x.Analog(PSS_RY)));
 
   delay(10);
 }
