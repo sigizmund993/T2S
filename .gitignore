@@ -1,0 +1,5 @@
+# Отдельный git-репозиторий курса, не часть этого проекта
+8/BSc-Neuroscience-and-Neurointerfaces-autumn-2026/
+# Чужая инструкция HeadBand, 16 МБ
+8/*.pdf
+__pycache__/
