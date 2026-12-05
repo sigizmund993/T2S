@@ -4,9 +4,11 @@
 #   Этап 1 (виртуальный ЭЭГ-генератор SDK):  python neuro_drive.py COM5
 #   Этап 2 (HeadBand):                       python neuro_drive.py COM5 --band 822580
 #   Проверка без SDK (Linux):                python3 neuro_drive.py /dev/ttyUSB0 --sim
+#   HeadBand под Linux:                      python3 neuro_drive.py /dev/ttyUSB0 --band 822580
 #
 # Порт можно не указывать — возьмётся первая плата CH340.
-# CapsuleSDK есть только под Windows (.dll) и macOS arm64 (.dylib) — под Linux работает только --sim.
+# CapsuleSDK есть только под Windows (.dll) и macOS arm64 (.dylib). Под Linux HeadBand читается
+# через BrainBit NeuroSDK2 (headband_linux.py, библиотека в neurosdk_linux/), генератора Noise там нет.
 import argparse
 from collections import deque
 from pathlib import Path
@@ -16,6 +18,10 @@ import time
 
 ROOT = Path(__file__).resolve().parent / "BSc-Neuroscience-and-Neurointerfaces-autumn-2026"
 sys.path.insert(0, str(ROOT))
+
+if sys.platform.startswith("linux") and "--band" in sys.argv:
+    import headband_linux   # SDK должен загрузиться раньше matplotlib, иначе segfault
+    headband_linux.preload()
 
 import matplotlib.pyplot as plt
 from matplotlib.animation import FuncAnimation
@@ -113,7 +119,7 @@ def on_devices(current_locator, devices, fail_reason):
     for index in range(len(devices)):
         info = devices[index]
         print(f"{index + 1}. {info.get_name()} | серийный номер {info.get_serial()} | прошивка {info.get_firmware()}")
-        if args.band is None and selected is None:
+        if args.band in (None, "any") and selected is None:
             selected = info
         elif info.get_serial() == args.band:
             selected = info
@@ -300,6 +306,44 @@ def show_interface():
     plt.show()
 
 
+def run_headband_linux():
+    """Linux: CapsuleSDK нет, HeadBand читаем через BrainBit NeuroSDK2 (headband_linux.py)."""
+    global sample_rate, channel_names, eeg_buffers
+    from headband_linux import Headband, CHANNELS
+
+    if not args.band:
+        sys.exit("Под Linux генератора Noise нет: используйте --sim (этап 1) или --band SERIAL (этап 2)")
+    hb = Headband()
+    serial_number = None if args.band == "any" else args.band
+    print("Ищем HeadBand", serial_number or "(любой)", "...")
+    hb.find(serial_number)
+    print("Подключаемся к", hb.info.Name, hb.info.SerialNumber)
+    try:
+        hb.connect()
+        sample_rate = hb.sample_rate
+        channel_names = list(CHANNELS)
+        eeg_buffers = [deque(maxlen=int(sample_rate * EEG_SECONDS)) for _ in channel_names]
+        print("Подключено. Частота", sample_rate, "Гц, заряд", hb.battery(), "%, каналы", ", ".join(channel_names))
+
+        def on_samples(samples):
+            with data_lock:
+                for sample in samples:
+                    for buffer, value in zip(eeg_buffers, sample):
+                        buffer.append(float(value))
+            eeg_received.set()
+
+        hb.start(on_samples)
+        try:
+            if not eeg_received.wait(10):
+                raise RuntimeError("Не удалось получить ЭЭГ")
+            show_interface()
+        finally:
+            hb.stop()
+    finally:
+        hb.close()
+        print("Нейроинтерфейс отключен")
+
+
 def run_capsule():
     global locator
     from CapsuleSDK.Capsule import Capsule, Capsule_Log_Level
@@ -311,7 +355,7 @@ def run_capsule():
     elif sys.platform == "darwin":
         library = "libCapsuleClient.dylib"
     else:
-        sys.exit("CapsuleSDK есть только для Windows и macOS. Здесь можно только --sim.")
+        return run_headband_linux()
 
     capsule = Capsule(str(ROOT / "CapsuleSDK" / library))
     capsule.set_log_level(Capsule_Log_Level.Error)
@@ -367,7 +411,11 @@ def main():
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="ЭЭГ (CapsuleSDK) -> машинка по радио 433 МГц")
     parser.add_argument("port", nargs="?", help="порт передатчика: COM5 / /dev/ttyUSB0 (по умолчанию — первая CH340)")
-    parser.add_argument("--band", metavar="SERIAL", help="серийный номер HeadBand (этап 2), иначе генератор Noise")
+    parser.add_argument("--band", metavar="SERIAL", nargs="?", const="any",
+                        help="HeadBand (этап 2): серийный номер или без значения — первый найденный; иначе генератор Noise")
+    parser.add_argument("--threshold", type=float, default=P2P_THRESHOLD,
+                        help=f"порог peak-to-peak в вольтах (по умолчанию {P2P_THRESHOLD:g}, как в final_mvp)")
     parser.add_argument("--sim", action="store_true", help="синтетическая ЭЭГ без SDK — проверка цепочки на Linux")
     args = parser.parse_args()
+    P2P_THRESHOLD = args.threshold
     main()

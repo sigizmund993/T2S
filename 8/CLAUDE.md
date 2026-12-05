@@ -41,16 +41,36 @@ Amperka Motor Shield, Troyka Shield, плата питания, платформ
 | `rx_activity/rx_activity.ino` | Перепады на D11 в секунду: ~21 000 шум = модуль жив; 0 = нет питания / DATA не на D11 |
 | `motor_test/motor_test.ino` | Крутит моторы по очереди без радио — проверка драйвера и питания |
 | `neuro_drive.py` | `lesson_3/final_mvp.py` организаторов, переделанный под нашу машинку: BLE заменён на USB передатчика (шлёт команду раз в 100 мс). p2p ЭЭГ выше порога → `F`, ниже → `B` (`IDLE_DIRECTION`) |
+| `headband_linux.py` | HeadBand под Linux через BrainBit NeuroSDK2 (см. «Нейроинтерфейс»); `neuro_drive.py --band` под Linux идёт через него |
+| `headband_plot.py` | Живой график сырого (или `--filtered`) сигнала HeadBand под Linux |
+| `setup_neurosdk_linux.sh` | Скачивает NeuroSDK2 в `neurosdk_linux/`, патчит под Ubuntu 22.04, собирает прокладку |
+| `patch_neurosdk.py`, `neurosdk_compat.c` | Запуск сборки NeuroSDK2 для Ubuntu 24.04 на 22.04 (см. «Нейроинтерфейс») |
 | `boards.sh` | Определяет, где приёмник и передатчик; `tune` — залить тест и запустить `tune.py`, `restore` — вернуть `receiver.ino` |
 
 ## Нейроинтерфейс (Neiry HeadBand)
 
 Материалы организаторов — клон `BSc-Neuroscience-and-Neurointerfaces-autumn-2026/` (в `.gitignore`), `neuro_drive.py` берёт оттуда `CapsuleSDK`.
-- **CapsuleSDK есть только под Windows (`CapsuleClient.dll`) и macOS arm64 (`libCapsuleClient.dylib`).** На этом Linux-компьютере
-  SDK не запустится — нужен ноутбук с Windows/Mac (Python 3.11+, `pip install numpy matplotlib pyserial`), передатчик в его USB.
-- Этап 1 (показать организаторам): `python neuro_drive.py COM5` — виртуальный генератор `DeviceType.Noise`.
-- Этап 2 (получили HeadBand): `python neuro_drive.py COM5 --band 822580` (`DeviceType.Band` + серийный номер).
-- Проверка без SDK (Linux): `python3 neuro_drive.py /dev/ttyUSB0 --sim` — синтетическая ЭЭГ: 2 с покой (`B`), 2 с «напряжение» (`F`).
+- **CapsuleSDK есть только под Windows (`CapsuleClient.dll`) и macOS arm64 (`libCapsuleClient.dylib`).**
+- **Linux:** внутри CapsuleSDK — BrainBit NeuroSDK (`NTDevice::Headband::HeadbandBleProtocol`), а у BrainBit есть Linux-сборка.
+  `headband_linux.py` читает HeadBand через неё (`SensorFamily.LEHeadband`, каналы O1/O2/T3/T4 в вольтах, как у Capsule).
+  - HeadBand есть только в сборке **ubuntu24_04 v1.0.6.39** (в astra 1.0.6.33 сканер отвечает «Invalid sensor types»).
+    Она собрана под 24.04, а здесь 22.04 → `patch_neurosdk.py` помечает требования GLIBC_2.36/2.38 weak и снимает версии
+    с 5 символов, а `neurosdk_compat.c` даёт недостающее: `__isoc23_sscanf/strtol/strtoul`, `arc4random`,
+    `g_once_init_enter/leave_pointer` (GLib 2.80), `__cxa_init_primary_exception` (libc++abi 18). Грузится с `RTLD_GLOBAL`
+    до `.so` (`headband_linux.py`). Проверено: `.so` грузится с `RTLD_NOW`, раскладка `__cxa_exception` совпадает с libc++abi 14.
+  - Установка: один раз `sudo apt install libc++1 libc++abi1`, затем `./setup_neurosdk_linux.sh`
+    (скачивает .so и `pyneurosdk2`, патчит, собирает прокладку в `neurosdk_linux/`, папка в `.gitignore`).
+  - Проверка: `python3 headband_linux.py` — скан; `python3 headband_linux.py 822496 [секунд] [--raw]` — p2p по каналам.
+  - График: `python3 headband_plot.py 822496` — сырой сигнал 4 каналов в мкВ; `--filtered` — после фильтра.
+  - **Проверено на живом HeadBand 822496** (рекламируется как `Headband`, MAC CD:C0:08:61:1E:CD): подключение, 250 Гц,
+    ~250 отсчётов/с, заряд. Сырые значения — с постоянной составляющей (размах 0,02–0,8 В), поэтому `Headband.start()`
+    по умолчанию фильтрует 1–40 Гц + 50 Гц (как `get_processed_value` у Capsule); после фильтра ~60–250 мкВ.
+    Порог final_mvp (40 мкВ) подбирать: `neuro_drive.py ... --threshold 1e-4`.
+  - **SDK грузить раньше matplotlib** (`headband_linux.preload()`): если первым загружен `matplotlib.pyplot`,
+    `scanner.sensors()` падает с segfault. `RTLD_DEEPBIND` не помогает.
+- Этап 1 (показать организаторам): Windows/Mac — `python neuro_drive.py COM5` (генератор `DeviceType.Noise`);
+  Linux — `python3 neuro_drive.py /dev/ttyUSB0 --sim` (синтетическая ЭЭГ: 2 с покой `B`, 2 с «напряжение» `F`).
+- Этап 2 (получили HeadBand): `neuro_drive.py <порт> --band 822580` (или `--band` без номера — первый найденный), на любой ОС.
 
 ## Прошивка (Linux)
 

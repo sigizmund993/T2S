@@ -3,3 +3,7 @@
 # Чужая инструкция HeadBand, 16 МБ
 8/*.pdf
 __pycache__/
+# BrainBit NeuroSDK2 (бинарник + PyPI) — ставится 8/setup_neurosdk_linux.sh
+8/neurosdk_linux/
+# лог BrainBit NeuroSDK2
+8/logs/
