@@ -26,6 +26,7 @@ void drive(int l, int r) { motor(L_DIR, L_PWM, l); motor(R_DIR, R_PWM, r); }
 void setup() {
   pinMode(L_DIR, OUTPUT); pinMode(L_PWM, OUTPUT);
   pinMode(R_DIR, OUTPUT); pinMode(R_PWM, OUTPUT);
+  pinMode(LED_BUILTIN, OUTPUT);   // D13: мигает на каждый принятый пакет
   drive(0, 0);
   Serial.begin(9600);
   Serial.println(radio.init() ? "rx ready" : "radio init failed");
@@ -38,6 +39,7 @@ void loop() {
   if (radio.recv(buf, &len) && len >= 1) {
     lastCmd = millis();
     stopped = false;
+    digitalWrite(LED_BUILTIN, !digitalRead(LED_BUILTIN));  // индикатор приёма без USB
     Serial.write(buf[0]); Serial.println();          // лог принятой команды
     switch (buf[0]) {
       case 'F': drive( SPEED,  SPEED); break;          // W
@@ -51,6 +53,6 @@ void loop() {
   }
   if (millis() - lastCmd > TIMEOUT) {
     drive(0, 0);
-    if (!stopped) { Serial.println("timeout -> stop"); stopped = true; }
+    if (!stopped) { Serial.println("timeout -> stop"); stopped = true; digitalWrite(LED_BUILTIN, LOW); }
   }
 }

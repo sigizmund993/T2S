@@ -4,7 +4,10 @@
 import sys, time, select, termios, tty, serial
 
 port = sys.argv[1] if len(sys.argv) > 1 else "/dev/ttyUSB1"
-ser = serial.Serial(port, 9600)
+try:
+    ser = serial.Serial(port, 9600, exclusive=True)  # второй экземпляр не запустится
+except serial.SerialException as e:
+    sys.exit(f"Порт {port} занят — управление уже запущено в другом окне? ({e})")
 time.sleep(2)  # Arduino перезагружается при открытии порта
 
 KEYS = {"w": b"F", "s": b"B", "a": b"L", "d": b"R",

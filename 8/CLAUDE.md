@@ -40,6 +40,17 @@ Amperka Motor Shield, Troyka Shield, плата питания, платформ
 | `rx_rate.py` | То же, но пассивно — считает пакеты, пока работает `wasd_term.py` |
 | `rx_activity/rx_activity.ino` | Перепады на D11 в секунду: ~21 000 шум = модуль жив; 0 = нет питания / DATA не на D11 |
 | `motor_test/motor_test.ino` | Крутит моторы по очереди без радио — проверка драйвера и питания |
+| `neuro_drive.py` | `lesson_3/final_mvp.py` организаторов, переделанный под нашу машинку: BLE заменён на USB передатчика (шлёт команду раз в 100 мс). p2p ЭЭГ выше порога → `F`, ниже → `B` (`IDLE_DIRECTION`) |
+| `boards.sh` | Определяет, где приёмник и передатчик; `tune` — залить тест и запустить `tune.py`, `restore` — вернуть `receiver.ino` |
+
+## Нейроинтерфейс (Neiry HeadBand)
+
+Материалы организаторов — клон `BSc-Neuroscience-and-Neurointerfaces-autumn-2026/` (в `.gitignore`), `neuro_drive.py` берёт оттуда `CapsuleSDK`.
+- **CapsuleSDK есть только под Windows (`CapsuleClient.dll`) и macOS arm64 (`libCapsuleClient.dylib`).** На этом Linux-компьютере
+  SDK не запустится — нужен ноутбук с Windows/Mac (Python 3.11+, `pip install numpy matplotlib pyserial`), передатчик в его USB.
+- Этап 1 (показать организаторам): `python neuro_drive.py COM5` — виртуальный генератор `DeviceType.Noise`.
+- Этап 2 (получили HeadBand): `python neuro_drive.py COM5 --band 822580` (`DeviceType.Band` + серийный номер).
+- Проверка без SDK (Linux): `python3 neuro_drive.py /dev/ttyUSB0 --sim` — синтетическая ЭЭГ: 2 с покой (`B`), 2 с «напряжение» (`F`).
 
 ## Прошивка (Linux)
 
