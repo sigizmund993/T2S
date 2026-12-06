@@ -32,7 +32,10 @@ from serial.tools import list_ports
 BIPOLAR_CHANNELS = False
 EEG_SECONDS = 5
 P2P_WINDOW_SECONDS = 0.5
-P2P_THRESHOLD = 0.00004
+P2P_THRESHOLD = 0.00004       # final_mvp: peak-to-peak, В
+ALPHA_THRESHOLD = 6e-12       # lesson_2/eeg_progressbar_control.py: мощность альфа, В²
+ALPHA_BAND = (8, 13)          # Гц
+ALPHA_WINDOW_SECONDS = 2
 UPDATE_MS = 100
 DRIVE_START_DELAY_SECONDS = 5
 
@@ -223,6 +226,25 @@ def copy_eeg():
         return [np.asarray(b) for b in eeg_buffers], list(channel_names), sample_rate
 
 
+def alpha_power(values, rate):
+    """Мощность альфа-ритма, В²: ∫ PSD (Уэлч, окна по 1 с с Ханном, перекрытие 50 %) по ALPHA_BAND."""
+    seg = int(rate)
+    x = np.asarray(values, dtype=float)
+    window = np.hanning(seg)
+    scale = 1.0 / (rate * np.sum(window ** 2))
+    spectra = []
+    for start in range(0, len(x) - seg + 1, seg // 2):
+        part = x[start:start + seg]
+        part = (part - part.mean()) * window
+        spectrum = np.abs(np.fft.rfft(part)) ** 2 * scale
+        spectrum[1:-1] *= 2  # односторонний спектр
+        spectra.append(spectrum)
+    psd = np.mean(spectra, axis=0)
+    freqs = np.fft.rfftfreq(seg, 1.0 / rate)
+    mask = (freqs >= ALPHA_BAND[0]) & (freqs <= ALPHA_BAND[1])
+    return float(np.sum(psd[mask]) * (freqs[1] - freqs[0]))
+
+
 def make_interface():
     channels, names, _ = copy_eeg()
     figure, axes = plt.subplots(3, 1, figsize=(12, 8), gridspec_kw={"height_ratios": [3, 2, 1]},
@@ -234,9 +256,13 @@ def make_interface():
     eeg_axis.set_xlim(-EEG_SECONDS, 0)
     eeg_axis.legend(loc="upper right", ncol=len(eeg_lines))
 
+    alpha_mode = args.mode == "alpha"
     p2p_line, = p2p_axis.plot([], [], linewidth=2, color="#2563eb")
     threshold_line = p2p_axis.axhline(P2P_THRESHOLD, color="#dc2626", linestyle="--", label="Порог")
-    p2p_axis.set(title="Peak-to-peak", ylabel="Амплитуда", xlabel="Время, с")
+    if alpha_mode:
+        p2p_axis.set(title="Мощность альфа-ритма", ylabel="Мощность 8–13 Гц, В²", xlabel="Время, с")
+    else:
+        p2p_axis.set(title="Peak-to-peak", ylabel="Амплитуда", xlabel="Время, с")
     p2p_axis.legend(loc="upper right")
 
     progress_axis.barh([0], [100], height=0.55, color="#e2e8f0")
@@ -268,12 +294,16 @@ def make_interface():
             padding = max((high - low) * 0.1, np.finfo(float).eps)
             eeg_axis.set_ylim(low - padding, high + padding)
 
-        window_size = int(rate * P2P_WINDOW_SECONDS)
+        window_size = int(rate * (ALPHA_WINDOW_SECONDS if alpha_mode else P2P_WINDOW_SECONDS))
         if any(len(values) < window_size for values in channels):
             return eeg_lines
 
-        p2p_by_channel = [float(np.ptp(values[-window_size:])) for values in channels]
-        p2p = max(p2p_by_channel)
+        if alpha_mode:   # как lesson_2/eeg_progressbar_control.py: среднее по каналам ∫PSD 8–13 Гц
+            p2p_by_channel = [alpha_power(values[-window_size:], rate) for values in channels]
+            p2p = float(np.mean(p2p_by_channel))
+        else:            # как final_mvp.py: максимум peak-to-peak по каналам
+            p2p_by_channel = [float(np.ptp(values[-window_size:])) for values in channels]
+            p2p = max(p2p_by_channel)
         elapsed = time.monotonic() - started_at
 
         p2p_times.append(elapsed)
@@ -289,9 +319,12 @@ def make_interface():
 
         drive_car(ACTIVE_DIRECTION if active else IDLE_DIRECTION)
 
-        y_max = max(max(p2p_values), P2P_THRESHOLD, np.finfo(float).eps)
+        # автомасштаб по видимому окну (20 с), а не по всей истории — иначе старый всплеск сжимает график
+        visible = [v for t, v in zip(p2p_times, p2p_values) if t >= elapsed - 20]
+        y_max = max(max(visible), P2P_THRESHOLD, np.finfo(float).eps)
         p2p_axis.set_ylim(0, y_max * 1.25)
-        p2p_axis.set_title("Peak-to-peak   " + "  ".join(f"{n} {v:.2e}" for n, v in zip(names, p2p_by_channel)))
+        p2p_axis.set_title(("Альфа 8–13 Гц   " if alpha_mode else "Peak-to-peak   ")
+                           + "  ".join(f"{n} {v:.2e}" for n, v in zip(names, p2p_by_channel)))
         return [*eeg_lines, p2p_line, threshold_line, progress_bar, progress_text]
 
     return figure, update
@@ -391,12 +424,30 @@ def run_capsule():
         device.release()
 
 
+class DryCar:
+    """--no-car: интерфейс как в final_mvp без передатчика, команды только печатаются."""
+
+    def __init__(self):
+        self.last = None
+
+    def send(self, command):
+        if command != self.last:
+            print("Команда машинке (без машинки):", command)
+            self.last = command
+
+    def close(self):
+        stop_event.set()
+
+
 def main():
     global car
-    try:
-        car = SerialCarController(args.port or find_port())
-    except serial.SerialException as error:
-        sys.exit(f"Не удалось открыть порт передатчика (занят wasd_term.py?): {error}")
+    if args.no_car:
+        car = DryCar()
+    else:
+        try:
+            car = SerialCarController(args.port or find_port())
+        except serial.SerialException as error:
+            sys.exit(f"Не удалось открыть порт передатчика (занят wasd_term.py?): {error}")
     try:
         if args.sim:
             start_sim()
@@ -413,9 +464,14 @@ if __name__ == "__main__":
     parser.add_argument("port", nargs="?", help="порт передатчика: COM5 / /dev/ttyUSB0 (по умолчанию — первая CH340)")
     parser.add_argument("--band", metavar="SERIAL", nargs="?", const="any",
                         help="HeadBand (этап 2): серийный номер или без значения — первый найденный; иначе генератор Noise")
-    parser.add_argument("--threshold", type=float, default=P2P_THRESHOLD,
-                        help=f"порог peak-to-peak в вольтах (по умолчанию {P2P_THRESHOLD:g}, как в final_mvp)")
+    parser.add_argument("--mode", choices=["p2p", "alpha"], default="p2p",
+                        help="p2p — размах (final_mvp, ловит сжатие челюсти); alpha — мощность 8–13 Гц (закрыть глаза)")
+    parser.add_argument("--threshold", type=float,
+                        help=f"порог: p2p в В (по умолчанию {P2P_THRESHOLD:g}), alpha в В² ({ALPHA_THRESHOLD:g})")
     parser.add_argument("--sim", action="store_true", help="синтетическая ЭЭГ без SDK — проверка цепочки на Linux")
+    parser.add_argument("--no-car", action="store_true", help="без передатчика: только интерфейс и команды в консоль")
     args = parser.parse_args()
-    P2P_THRESHOLD = args.threshold
+    # один порог на оба режима: ниже P2P_THRESHOLD используется как «текущий порог»
+    P2P_THRESHOLD = args.threshold if args.threshold is not None else (
+        ALPHA_THRESHOLD if args.mode == "alpha" else P2P_THRESHOLD)
     main()
