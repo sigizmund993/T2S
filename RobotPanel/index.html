@@ -1,0 +1,255 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Настройка робота</title>
+  <style>
+    :root {
+      font: 16px/1.5 system-ui, sans-serif;
+      color: #17213a;
+      background: #f3f5f9;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    main { width: min(840px, 100% - 32px); margin: clamp(24px, 6vw, 64px) auto; }
+    h1 { margin: 0 0 12px; font-size: clamp(26px, 5vw, 36px); line-height: 1.15; }
+    p { margin: 0; }
+    .connection { color: #505d76; overflow-wrap: anywhere; }
+    .actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 18px 0; }
+    button, input, select {
+      min-height: 42px;
+      border: 1px solid #b5c1d4;
+      border-radius: 8px;
+      background: white;
+      color: inherit;
+      font: inherit;
+    }
+    button { padding: 6px 12px; font-weight: 600; cursor: pointer; }
+    button.primary { background: #214fbd; color: white; border-color: #214fbd; }
+    button:not(:disabled):hover { filter: brightness(0.94); }
+    :is(button, input, select):focus-visible { outline: 2px solid #214fbd; outline-offset: 3px; }
+    :is(button, input, select):disabled { opacity: 0.6; cursor: default; }
+    .notice { min-height: 28px; margin: 0 0 12px; color: #505d76; }
+    .notice[data-kind="ok"] { color: #17603d; }
+    .notice[data-kind="error"] { color: #a02229; }
+    .parameters { border: 1px solid #d5deeb; border-radius: 12px; background: white; }
+    .headings, .parameter {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(74px, .36fr) minmax(110px, .55fr) auto;
+      align-items: center;
+      gap: 12px;
+      padding: 12px 16px;
+    }
+    .headings { font-size: 13px; font-weight: 650; color: #505d76; }
+    .parameter { border-top: 1px solid #e3e8f0; margin: 0; }
+    .parameter label { font-weight: 600; }
+    .parameter label small { display: block; color: #505d76; font-weight: 400; }
+    .parameter output { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+    .parameter :is(input, select) { width: 100%; padding: 6px 8px; }
+    .current-label { display: none; }
+    @media (max-width: 580px) {
+      .headings { display: none; }
+      .parameter { grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
+      .parameter:first-child { border-top: 0; }
+      .parameter output { text-align: right; }
+      .current-label { display: inline; color: #505d76; font-size: 13px; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Настройка робота</h1>
+    <p id="connection" class="connection">Проверяю подключение…</p>
+    <div class="actions">
+      <button id="usb" class="primary" type="button" disabled>Подключить USB</button>
+      <button id="stop" type="button" disabled>Остановить</button>
+      <button id="save" type="button" disabled>Сохранить в память</button>
+    </div>
+    <p id="notice" class="notice" role="status"></p>
+
+    <div class="parameters">
+      <div class="headings" aria-hidden="true">
+        <span>Параметр</span><span>На роботе</span><span>Новое значение</span>
+      </div>
+      <div id="rows"></div>
+    </div>
+  </main>
+  <script>
+    const parameters = [
+      { key: "kp", name: "Пропорциональный коэффициент", hint: "Kp · 0–300" },
+      { key: "kd", name: "Дифференциальный коэффициент", hint: "Kd · 0–3" },
+      { key: "threshold", name: "Порог линии", hint: "0,05–0,95" },
+      { key: "center", name: "Нейтраль руля", hint: "Градусы, с учётом ограничителя", integer: true },
+      { key: "limit", name: "Ограничитель руля", hint: "1–70°", integer: true },
+      { key: "dir", name: "Направление руля", choices: { "1": "Прямое", "-1": "Обратное" } },
+      { key: "auto", name: "Автозапуск", choices: { "0": "Выключен", "1": "По линии", "2": "Стенд" } },
+    ];
+    const modes = { IDLE: "Остановлен", FOLLOW: "По линии", BENCH: "Стенд", MANUAL: "Ручной режим" };
+    const rows = document.querySelector("#rows");
+    const usb = document.querySelector("#usb");
+    const stop = document.querySelector("#stop");
+    const save = document.querySelector("#save");
+    const connection = document.querySelector("#connection");
+    const notice = document.querySelector("#notice");
+    let board = null;
+    let busy = false;
+    let refreshTask = null;
+
+    for (const parameter of parameters) {
+      const { key, name, hint, integer, choices } = parameter;
+      const form = document.createElement("form");
+      form.className = "parameter";
+      const label = document.createElement("label");
+      label.htmlFor = key;
+      label.textContent = name;
+      if (hint) {
+        const description = document.createElement("small");
+        description.textContent = hint;
+        label.append(description);
+      }
+
+      const current = document.createElement("output");
+      current.setAttribute("aria-label", `${name} на роботе`);
+      const caption = document.createElement("span");
+      caption.className = "current-label";
+      caption.textContent = "На роботе ";
+      const value = document.createElement("span");
+      current.append(caption, value);
+
+      const input = document.createElement(choices ? "select" : "input");
+      input.id = key;
+      input.required = true;
+      if (choices) {
+        const placeholder = new Option("Выбрать", "");
+        placeholder.disabled = true;
+        input.add(placeholder);
+        for (const [value, text] of Object.entries(choices)) input.add(new Option(text, value));
+        input.value = "";
+      } else {
+        input.inputMode = integer ? "numeric" : "decimal";
+        input.autocomplete = "off";
+      }
+      const send = document.createElement("button");
+      send.textContent = "Отправить";
+      send.setAttribute("aria-label", `Отправить: ${name}`);
+      form.append(label, current, input, send);
+      rows.append(form);
+      Object.assign(parameter, { input, send, value });
+
+      form.addEventListener("submit", (event) => {
+        event.preventDefault();
+        const entered = input.value.trim().replace(",", ".");
+        const normalized = entered.replace(/^\./, "0.").replace(/\.$/, "");
+        run(async () => {
+          setNotice("Отправляю…");
+          const result = await request("set", { name: key, value: normalized });
+          board.values[key] = result.value;
+          input.value = "";
+          const display = choices?.[result.value] ?? result.value.replace(".", ",");
+          setNotice(`Arduino подтвердила запись. ${name} — ${display}.`, "ok");
+        });
+      });
+    }
+
+    function setNotice(message, kind = "") {
+      notice.textContent = message;
+      notice.dataset.kind = kind;
+    }
+
+    async function request(action, data) {
+      const options = action === "status" ? {} : {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(data ?? {}),
+      };
+      let response, result;
+      try {
+        response = await fetch(`/api/${action}`, options);
+        result = await response.json();
+      } catch {
+        board = null;
+        throw new Error("Панель потеряла связь с локальным сервером.");
+      }
+      if (!response.ok) {
+        if (result.connected === false) board = null;
+        throw new Error(result.error);
+      }
+      return result;
+    }
+
+    function render() {
+      const connected = board?.connected;
+      const canWrite = connected && board.mode === "IDLE";
+      connection.textContent = connected
+        ? `${modes[board.mode]} · ${board.port}`
+        : "Подключите Arduino по USB и закройте монитор порта Arduino IDE.";
+      usb.textContent = connected ? "Отключить USB" : "Подключить USB";
+      usb.disabled = busy;
+      stop.disabled = busy || !connected;
+      save.disabled = busy || !canWrite;
+      for (const { key, choices, input, send, value } of parameters) {
+        const current = connected ? board.values[key] : "";
+        value.textContent = current ? choices?.[current] ?? current.replace(".", ",") : "—";
+        input.disabled = busy || !connected;
+        send.disabled = busy || !canWrite;
+      }
+    }
+
+    async function run(action) {
+      if (busy) return;
+      busy = true;
+      render();
+      try {
+        await refreshTask;
+        await action();
+      } catch (error) {
+        setNotice(error.message, "error");
+      } finally {
+        busy = false;
+        render();
+      }
+    }
+
+    usb.addEventListener("click", () => run(async () => {
+      if (board?.connected) {
+        board = await request("disconnect");
+        setNotice("USB-порт свободен.");
+      } else {
+        setNotice("Подключаюсь к Arduino…");
+        board = await request("connect");
+        setNotice(board.mode === "IDLE"
+          ? "Параметры прочитаны с Arduino."
+          : "Для изменения параметров нажмите «Остановить».", "ok");
+      }
+    }));
+
+    stop.addEventListener("click", () => run(async () => {
+      setNotice("Останавливаю…");
+      await request("stop");
+      board = await request("status");
+      setNotice("Arduino подтвердила остановку.", "ok");
+    }));
+
+    save.addEventListener("click", () => run(async () => {
+      setNotice("Сохраняю…");
+      await request("save");
+      setNotice("Arduino сохранила параметры в память. Они загрузятся при следующем включении.", "ok");
+    }));
+
+    // Read the live values on page load, including when another tab connected.
+    run(async () => { board = await request("status"); });
+    // Refresh only while visible so an unplugged board is shown promptly.
+    setInterval(() => {
+      if (busy || refreshTask || !board?.connected || document.hidden) return;
+      refreshTask = request("status")
+        .then((status) => { board = status; })
+        .catch((error) => { setNotice(error.message, "error"); })
+        .finally(() => {
+          refreshTask = null;
+          render();
+        });
+    }, 3500);
+  </script>
+</body>
+</html>
